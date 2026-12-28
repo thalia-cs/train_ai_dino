@@ -1,24 +1,35 @@
 # train_ai_dino
 
-A small neural network that plays the Chrome dinosaur game, trained on my
-[dino-game-ai-env](https://github.com/thalia-cs/dino-game-ai-env).
+Two small neural networks that play the Chrome dinosaur game, trained on my
+[dino-game-ai-env](https://github.com/thalia-cs/dino-game-ai-env). One learned
+by copying a teacher, the other by reinforcement learning from scratch.
 
-**中文簡介：** 訓練 AI 玩 Chrome 小恐龍。一開始用 PPO / DQN 做強化學習，最好也只到平均約 650 步，
-後來改用模仿學習：先寫一個能偷看未來的「老師」，再用 behaviour cloning + DAgger 讓神經網路模仿它。
-訓練好的模型在 50 個沒看過的關卡裡，有 49 關撐滿 20,000 步。模型本身只看一般的觀測值，不會偷看未來。
+**中文簡介：** 訓練 AI 玩 Chrome 小恐龍，有兩個版本。模仿學習版：先寫一個能偷看未來的「老師」，
+再用 behaviour cloning + DAgger 讓神經網路模仿它。強化學習版：用 PPO 從零開始練，撞到就扣分，沒有任何示範。
+PPO 一開始卡在平均約 650 步，後來發現問題出在觀測值的尺度，調整之後兩個版本的表現差不多。
+在 50 個沒看過的關卡裡，每關上限 20,000 步，兩版分別撐滿 49 關和 50 關。
 
 ## Results
 
 50 levels not used in training, capped at 20,000 steps each:
 
-|          |   mean | median |  worst | reached 20,000 |
-| -------- | -----: | -----: | -----: | -------------: |
-| AI       | 19,910 | 20,000 | 15,519 |        49 / 50 |
-| rule bot | 16,120 | 20,000 |  4,194 |        33 / 50 |
+|                          |   mean | median |  worst | reached 20,000 |
+| ------------------------ | -----: | -----: | -----: | -------------: |
+| imitation (`dino_ai`)    | 19,910 | 20,000 | 15,519 |        49 / 50 |
+| reinforcement (`dino_rl`)| 20,000 | 20,000 | 20,000 |        50 / 50 |
+| rule bot                 | 16,120 | 20,000 |  4,194 |        33 / 50 |
 
-The AI gets the normal 19-number observation (the dino plus the next two
-obstacles) and each move is one pass through a small MLP. It never sees the
-future; only its teacher did.
+50 levels is too few to say which of the two is better, so I also ran each on
+1,024 levels in a faster copy of the game. They're about even there:
+
+|                          |   mean | median | worst | reached 20,000 |
+| ------------------------ | -----: | -----: | ----: | -------------: |
+| imitation (`dino_ai`)    | 19,512 | 20,000 | 2,330 |     972 / 1024 |
+| reinforcement (`dino_rl`)| 19,452 | 20,000 | 3,825 |     955 / 1024 |
+
+Both get the normal 19-number observation (the dino plus the next two
+obstacles) and each move is one pass through a small MLP. Neither sees the
+future; only the imitation one's teacher did.
 
 ## Setup
 
@@ -38,18 +49,25 @@ If the game is somewhere else, set `DINO_GAME_DIR` to its folder.
 ## Usage
 
 ```bash
-python play.py --max-steps 5000   # watch the AI (without a limit it may never die)
-python play.py --rule             # watch the rule bot
-python evaluate.py                # the table above, takes a few minutes
-python distill.py                 # train it again, 4-5 minutes on an M4
+python play.py --max-steps 5000                     # watch the imitation one
+python play.py models/dino_rl.zip --max-steps 5000  # watch the RL one
+python play.py --rule                               # watch the rule bot
+
+python evaluate.py                                  # 50 levels, takes a few minutes
+python evaluate.py models/dino_rl.zip
+python evaluate.py models/dino_rl.zip --fast        # 1,024 levels in the fast copy
+
+python distill.py                                   # train the imitation one, 4-5 minutes on an M4
+python train_rl.py                                  # train the RL one, about 10 minutes on one CPU core
 ```
 
-`distill.py` saves to `runs/distill/`, so it won't overwrite the model in
-`models/`. To score the new one: `python evaluate.py runs/distill/best_model.zip`.
+Without `--max-steps` a game may never end. Training saves to `runs/`, so it
+won't overwrite the models in `models/`. To score a new one, give its path:
+`python evaluate.py runs/rl/best_model.zip`.
 
 ## How it was trained
 
-### Reinforcement learning got stuck
+### First try: reinforcement learning got stuck
 
 I started with PPO and DQN from Stable-Baselines3 (`train.py`). Best average
 on 10 validation levels, capped at 10,000 steps:
@@ -66,9 +84,6 @@ on 10 validation levels, capped at 10,000 steps:
 | DQN, skip 4, half the episodes start mid-game   |   376 |
 | PPO, starting from a copy of the rule bot       | 9,293 |
 | *rule bot itself, for comparison*               | 9,293 |
-
-I stopped the runs once they went flat, so this isn't proof that PPO can't
-do it.
 
 Several runs ended on exactly the same 651. They had all learned "see
 something, jump". That works until high birds show up, which are harmless
@@ -92,24 +107,68 @@ What worked is imitation learning (`distill.py`):
    of 1.6 million samples, so those are weighted 20x. Without that the
    network basically just becomes the rule bot.
 
-So this is imitation learning, not reinforcement learning. Getting past 650
-from scratch with plain RL is still open.
+This works, but it's imitation learning, and it needs a teacher that already
+knows how to win.
+
+### Second try: reinforcement learning, unstuck
+
+`train_rl.py` is plain PPO from scratch: 0 for every step, -1 for crashing, no
+demonstrations. I had two ideas for why it got stuck.
+
+**Not enough practice?** `fast_env.py` is the game rewritten in NumPy so a
+thousand levels run at once. The tests play it next to the real game and check
+that every step matches. On its own it didn't help: after 60 million steps PPO
+was still at 631.
+
+**Hard to see?** In the raw observation, a harmless high bird and a deadly low
+one differ by 0.23 in a single input, and "how soon is it here" has to be
+worked out as a distance divided by a speed. So the network now starts with a
+fixed layer that does those sums (`RescaledObservation` in `common.py`). It
+adds no new information, the input is the same 19 numbers.
+
+That was it. Average on 256 simulated validation levels, capped at 10,000
+steps, with everything else the same:
+
+| PPO steps  | raw input | rescaled input |
+| ---------- | --------: | -------------: |
+| 5 million  |       574 |          9,800 |
+| 10 million |       605 |          8,590 |
+| 15 million |       613 |          9,878 |
+| 55 million |       622 |          9,775 |
+
+It isn't equally good every time. Share of 1,024 levels each run cleared:
+
+| Run                                             | Reached 20,000 |
+| ----------------------------------------------- | -------------: |
+| first settings, seed 0                          |            93% |
+| first settings, seed 1                          |            92% |
+| first settings, seed 2                          |            81% |
+| more high-speed practice, `gamma` 0.99          |            63% |
+| more high-speed practice, less entropy (`dino_rl`) |         93% |
+
+What still kills it, almost every time, is two obstacles close together at top
+speed. I took 72 crashes from the first run and tried thousands of random
+moves from a bit earlier. From 10 steps before the crash nothing I tried
+survived, from 20 steps before there was always a way out. So it has to plan
+its landing earlier than it does now.
 
 ## Files
 
 | File               | What it's for                                    |
 | ------------------ | ------------------------------------------------ |
-| `distill.py`       | trains the model (behaviour cloning + DAgger)    |
+| `distill.py`       | trains the imitation model                       |
 | `expert.py`        | the look-ahead teacher, only used for training   |
-| `train.py`         | the PPO / DQN experiments                        |
+| `train_rl.py`      | trains the RL model (PPO from scratch)           |
+| `fast_env.py`      | the game in NumPy, a thousand levels at once     |
+| `train.py`         | the first PPO / DQN experiments that got stuck   |
 | `evaluate.py`      | compares a model with the rule bot on 50 levels  |
 | `play.py`          | watch it in a window                             |
 | `common.py`        | finds the game, builds envs, loads models        |
 | `test_train_ai.py` | tests                                            |
-| `models/`          | the trained model and its settings               |
+| `models/`          | the trained models and their settings            |
 
-`distill.py` picks the best model on level seeds 20000–20009, and the results
-table uses 10000–10049, so the two never overlap.
+`distill.py` picks its best model on level seeds 20000–20009, `train_rl.py` on
+simulated levels of its own, and the results use other levels than either.
 
 ## Tests
 

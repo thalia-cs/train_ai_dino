@@ -42,6 +42,8 @@ GAME_DIR = find_game(Path(__file__).resolve().parent.parent)
 sys.path.insert(0, str(GAME_DIR))
 
 import gymnasium as gym  # noqa: E402
+import torch  # noqa: E402
+from stable_baselines3.common.torch_layers import BaseFeaturesExtractor  # noqa: E402
 
 import dino_env  # noqa: E402,F401  (registers ChromeDino-v0)
 from dino_env import rule_based_policy  # noqa: E402
@@ -86,6 +88,31 @@ class LinearSchedule:
 
     def __call__(self, progress_remaining):
         return self.start * progress_remaining
+
+
+class RescaledObservation(BaseFeaturesExtractor):
+    """The same 19 numbers in units that make the decision easier to see.
+
+    In the raw observation a harmless high bird and a deadly low one differ by
+    0.23 in one input, and "how soon is it here" is a distance divided by a
+    speed. This does those sums up front. It's fixed, nothing in it is learned.
+    """
+
+    def __init__(self, observation_space):
+        super().__init__(observation_space, features_dim=19)
+
+    def forward(self, obs):
+        speed = obs[:, 4:5] * 50  # pixels per step
+        parts = [(obs[:, 0:1] * 600 - 220) / 100, obs[:, 1:4] * 2, (speed - 35) / 15]
+        for at in (5, 12):
+            distance, y, width, height = (obs[:, at + i : at + i + 1] for i in range(4))
+            there = (width > 0).float()
+            arrives = distance * 1100 / speed / 10  # tens of steps
+            leaves = (distance + width) * 1100 / speed / 10
+            top, bottom = y * 600, (y + height) * 600
+            parts += [there, arrives, leaves, there * (top - 290) / 50, there * (bottom - 330) / 50]
+        parts += [obs[:, 11:12], obs[:, 18:19], obs[:, 5:6], obs[:, 12:13]]
+        return torch.cat(parts, dim=1)
 
 
 def rule_bot(obs, info):

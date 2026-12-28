@@ -1,4 +1,4 @@
-"""Train PPO on the dinosaur game.
+"""My first try at RL: PPO and DQN on the dinosaur game. Got stuck, see train_rl.py.
 
     python train.py                          # default run, saves to runs/ppo
     python train.py --timesteps 20e6 --name long

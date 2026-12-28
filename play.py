@@ -1,6 +1,7 @@
 """Watch a trained model play in a window.
 
     python play.py                             # models/dino_ai.zip, random level
+    python play.py models/dino_rl.zip          # the reinforcement learning one
     python play.py --seed 7 --episodes 3
     python play.py --rule                      # watch the rule bot instead
 
