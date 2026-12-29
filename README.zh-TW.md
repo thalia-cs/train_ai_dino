@@ -8,6 +8,10 @@
 另外還有一個完全沒有老師、自己摸索出來的版本，放在
 [train_ai_dino_rl](https://github.com/thalia-cs/train_ai_dino_rl)。
 
+![AI 玩遊戲的畫面，左上角是它按的鍵](images/playing.gif)
+
+左上角那兩顆鍵就是它當下按了什麼。跳起來之後按下，會掉得比較快。
+
 ## 它有多強？
 
 我拿 50 個它沒看過的關卡來測，每關玩到 20,000 步就喊停，不然會跑到天荒地老：
@@ -32,7 +36,8 @@ source .venv/bin/activate        # Windows 用 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 ```
 
-遊戲放在別的地方也行，把 `DINO_GAME_DIR` 設成那個資料夾就好。
+遊戲放在別的地方也行，把 `DINO_GAME_DIR` 設成那個資料夾就好。如果遊戲是之前就 clone 的，先 `git pull` 更新，
+左上角才會有按鍵。
 
 ```bash
 python play.py --max-steps 5000   # 看它玩（按 Esc 離開）
