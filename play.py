@@ -1,7 +1,6 @@
 """Watch a trained model play in a window.
 
     python play.py                             # models/dino_ai.zip, random level
-    python play.py models/dino_rl.zip          # the reinforcement learning one
     python play.py --seed 7 --episodes 3
     python play.py --rule                      # watch the rule bot instead
 
@@ -13,7 +12,7 @@ import os
 
 os.environ["DINO_SHOW_WINDOW"] = "1"
 
-from common import DEFAULT_MODEL, load_model, make_env, model_frame_skip, rule_bot  # noqa: E402
+from common import DEFAULT_MODEL, load_model, make_env, rule_bot  # noqa: E402
 
 import pygame  # noqa: E402
 
@@ -38,15 +37,14 @@ def main():
     args = parser.parse_args()
 
     if args.rule:
-        frame_skip, choose = 1, rule_bot
+        choose = rule_bot
     else:
         model = load_model(args.model)
-        frame_skip = model_frame_skip(args.model)
 
         def choose(obs, info):
             return int(model.predict(obs, deterministic=True)[0])
 
-    env = make_env(frame_skip, max_steps=args.max_steps, render_mode="human")
+    env = make_env(args.max_steps, render_mode="human")
     seed = args.seed
     for _ in range(args.episodes):
         obs, info = env.reset(seed=seed)

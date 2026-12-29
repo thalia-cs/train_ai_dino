@@ -1,6 +1,5 @@
 """Shared bits: find the game, build envs, score agents on fixed levels."""
 
-import json
 import os
 import sys
 from pathlib import Path
@@ -42,8 +41,6 @@ GAME_DIR = find_game(Path(__file__).resolve().parent.parent)
 sys.path.insert(0, str(GAME_DIR))
 
 import gymnasium as gym  # noqa: E402
-import torch  # noqa: E402
-from stable_baselines3.common.torch_layers import BaseFeaturesExtractor  # noqa: E402
 
 import dino_env  # noqa: E402,F401  (registers ChromeDino-v0)
 from dino_env import rule_based_policy  # noqa: E402
@@ -60,13 +57,13 @@ EVAL_SEEDS = range(10_000, 10_050)
 EVAL_MAX_STEPS = 20_000
 
 
-def make_env(frame_skip, max_steps=EVAL_MAX_STEPS, **kwargs):
-    return gym.make(ENV_ID, frame_skip=frame_skip, max_steps=max_steps, **kwargs)
+def make_env(max_steps=EVAL_MAX_STEPS, **kwargs):
+    return gym.make(ENV_ID, frame_skip=1, max_steps=max_steps, **kwargs)
 
 
-def score(choose_action, frame_skip=1, seeds=EVAL_SEEDS, max_steps=EVAL_MAX_STEPS):
-    """Game steps survived on each level. choose_action(obs, info) -> action."""
-    env = make_env(frame_skip, max_steps)
+def score(choose_action, seeds=EVAL_SEEDS, max_steps=EVAL_MAX_STEPS):
+    """Steps survived on each level. choose_action(obs, info) -> action."""
+    env = make_env(max_steps)
     results = []
     for seed in seeds:
         obs, info = env.reset(seed=seed)
@@ -77,42 +74,6 @@ def score(choose_action, frame_skip=1, seeds=EVAL_SEEDS, max_steps=EVAL_MAX_STEP
         results.append(info["steps"])
     env.close()
     return results
-
-
-class LinearSchedule:
-    """Learning rate going from `start` to 0. A class here, not a lambda in
-    train.py, so saved models can be loaded on any Python version."""
-
-    def __init__(self, start):
-        self.start = start
-
-    def __call__(self, progress_remaining):
-        return self.start * progress_remaining
-
-
-class RescaledObservation(BaseFeaturesExtractor):
-    """The same 19 numbers in units that make the decision easier to see.
-
-    In the raw observation a harmless high bird and a deadly low one differ by
-    0.23 in one input, and "how soon is it here" is a distance divided by a
-    speed. This does those sums up front. It's fixed, nothing in it is learned.
-    """
-
-    def __init__(self, observation_space):
-        super().__init__(observation_space, features_dim=19)
-
-    def forward(self, obs):
-        speed = obs[:, 4:5] * 50  # pixels per step
-        parts = [(obs[:, 0:1] * 600 - 220) / 100, obs[:, 1:4] * 2, (speed - 35) / 15]
-        for at in (5, 12):
-            distance, y, width, height = (obs[:, at + i : at + i + 1] for i in range(4))
-            there = (width > 0).float()
-            arrives = distance * 1100 / speed / 10  # tens of steps
-            leaves = (distance + width) * 1100 / speed / 10
-            top, bottom = y * 600, (y + height) * 600
-            parts += [there, arrives, leaves, there * (top - 290) / 50, there * (bottom - 330) / 50]
-        parts += [obs[:, 11:12], obs[:, 18:19], obs[:, 5:6], obs[:, 12:13]]
-        return torch.cat(parts, dim=1)
 
 
 def rule_bot(obs, info):
@@ -129,29 +90,7 @@ def summarize(name, results, max_steps=EVAL_MAX_STEPS):
     )
 
 
-def model_frame_skip(model_path):
-    """frame_skip a model was trained with, from the JSON saved next to it."""
-    config = _model_config(model_path)
-    if "frame_skip" not in config:
-        raise SystemExit(f"No config found for {model_path}, pass --frame-skip")
-    return config["frame_skip"]
-
-
 def load_model(model_path):
-    """Load a PPO or DQN model, whichever it was trained with."""
-    from stable_baselines3 import DQN, PPO
+    from stable_baselines3 import PPO
 
-    algo = _model_config(model_path).get("algo", "ppo")
-    # Schedules only matter while training. Older runs saved theirs as a lambda,
-    # i.e. raw bytecode, which crashes Python when another version unpickles it.
-    unused = {"learning_rate": 0.0, "lr_schedule": lambda _: 0.0}
-    return (DQN if algo == "dqn" else PPO).load(model_path, device="cpu", custom_objects=unused)
-
-
-def _model_config(model_path):
-    """The JSON saved next to a model: models/x.json or runs/<name>/config.json."""
-    model_path = Path(model_path)
-    for candidate in (model_path.with_suffix(".json"), model_path.parent / "config.json"):
-        if candidate.exists():
-            return json.loads(candidate.read_text())
-    return {}
+    return PPO.load(model_path, device="cpu")

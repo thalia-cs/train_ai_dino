@@ -1,5 +1,0 @@
-{
-  "algo": "ppo",
-  "frame_skip": 1,
-  "trained_with": "distill.py (behaviour cloning + DAgger from expert.py)"
-}

@@ -1,5 +1,0 @@
-{
-  "algo": "ppo",
-  "frame_skip": 1,
-  "trained_with": "train_rl.py (PPO from scratch)"
-}

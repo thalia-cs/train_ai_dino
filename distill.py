@@ -22,6 +22,7 @@ import common  # noqa: F401
 import numpy as np
 import pygame
 import torch
+from charts import TrainingLog
 from common import RUNS_DIR, make_env, score
 from dino_env import rule_based_policy, state_to_observation
 from expert import expert_action
@@ -31,7 +32,7 @@ from stable_baselines3 import PPO
 VALIDATION_SEEDS = range(20_000, 20_010)
 VALIDATION_MAX_STEPS = 10_000
 EPISODE_MAX_STEPS = 10_000
-RANDOM_START = 0.5  # same idea as in train.py: see birds and high speed often
+RANDOM_START = 0.5  # share of games that start at a random score, to see birds and high speed often
 # Almost every label is just "do what the rule bot does". The few where the
 # expert overrules it are the whole point, so they count this much more.
 CORRECTION_WEIGHT = 20.0
@@ -145,14 +146,13 @@ def main():
 
     out_dir = RUNS_DIR / args.name
     out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / "config.json").write_text(
-        json.dumps({**vars(args), "algo": "ppo", "frame_skip": 1}, indent=2) + "\n"
-    )
+    (out_dir / "config.json").write_text(json.dumps(vars(args), indent=2) + "\n")
 
     torch.manual_seed(0)
     # Only used as a container so the result loads like any other SB3 model.
-    model = PPO("MlpPolicy", make_env(frame_skip=1), policy_kwargs={"net_arch": [256, 256]}, device="cpu")
+    model = PPO("MlpPolicy", make_env(), policy_kwargs={"net_arch": [256, 256]}, device="cpu")
 
+    log = TrainingLog(out_dir)
     started = time.time()
     best = -1
     with Pool(args.workers) as pool:
@@ -170,6 +170,14 @@ def main():
                 max_steps=VALIDATION_MAX_STEPS,
             )
             mean = sum(results) / len(results)
+            log.add(
+                len(y),
+                validation_mean=mean,
+                validation_worst=min(results),
+                accuracy=round(accuracy, 5),
+                corrections=int((w > 1).sum()),
+            )
+            log.save()
             marker = ""
             if mean > best:
                 best = mean

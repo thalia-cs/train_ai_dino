@@ -1,6 +1,4 @@
 import os
-import pickle
-import random
 import tempfile
 import unittest
 from pathlib import Path
@@ -10,21 +8,11 @@ import common
 import numpy as np
 import pygame
 import torch
-from common import DEFAULT_MODEL, GAME_FOLDER_NAMES, LinearSchedule, find_game, load_model, score
-from dino_env import rule_based_policy, state_to_observation
+from charts import TrainingLog
+from common import DEFAULT_MODEL, GAME_FOLDER_NAMES, find_game, load_model, score
 from distill import actor_state_dict, build_net, collect
 from expert import expert_action, future_obstacles
-from fast_env import FastDinoVecEnv, FastGames
-from main import (
-    ACTIONS,
-    GAP_SPREAD_STEPS,
-    MIN_GAP_STEPS_HARD,
-    RUN,
-    SCREEN_WIDTH,
-    Game,
-    Obstacle,
-    load_assets,
-)
+from main import ACTIONS, RUN, Game, load_assets
 
 
 class FindGameTests(unittest.TestCase):
@@ -91,86 +79,15 @@ class ExpertTests(unittest.TestCase):
         self.assertFalse(any(saved.update(expert_action(saved, RUN)) for _ in range(steps)))
 
 
-class FastEnvTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        pygame.init()
-        cls.assets = load_assets()
-
-    def play_both(self, seed, points, policy, steps=1500):
-        """Play the real and the fast game side by side, returns steps played."""
-        real = Game(self.assets, seed=seed)
-        real.points = points
-        real.game_speed = min(20 + points // 100, 50)
-        fast = FastGames(1)
-        fast.reset(np.array([0]), points)
-        rng = random.Random(seed)
-
-        for step in range(steps):
-            seen = {id(o) for o in real.obstacles}
-            action = policy(real.get_state(), rng)
-            crashed = real.update(action)
-            new = [o for o in real.obstacles if id(o) not in seen]
-
-            # The random generators differ, so hand over what the real game spawned.
-            def spawn():
-                last = fast.ob[0, max(fast.count[0] - 1, 0)]
-                room = fast.count[0] == 0 or last[0] + last[2] < SCREEN_WIDTH - fast.gap[0]
-                self.assertEqual(room, bool(new))
-                for o in new:
-                    kind = Obstacle.KINDS.index(o.kind)
-                    fast.ob[0, fast.count[0]] = (SCREEN_WIDTH, o.rect.y, o.rect.w, o.rect.h, kind)
-                    fast.count[0] += 1
-                    fast.gap[0] = real.next_gap
-
-            fast._spawn = spawn
-            self.assertEqual(fast.step(np.array([action]))[0], crashed, f"seed {seed} step {step}")
-            if crashed:
-                return step
-            np.testing.assert_allclose(
-                fast.observe()[0], state_to_observation(real.get_state()), atol=1e-6, err_msg=f"seed {seed} step {step}"
-            )
-        return steps
-
-    def test_same_as_the_real_game_with_random_actions(self):
-        for seed in range(40):
-            self.play_both(seed, (0, 300, 1500, 2950, 5000)[seed % 5], lambda state, rng: rng.choice([0, 0, 0, 1, 2]))
-
-    def test_same_as_the_real_game_in_long_games(self):
-        played = sum(self.play_both(seed, seed * 700, lambda state, rng: rule_based_policy(state)) for seed in range(6))
-        self.assertGreater(played, 5000)
-
-    def test_obstacles_follow_the_same_rules(self):
-        games = FastGames(4000, seed=0)
-        games.reset(np.arange(4000), 5000)
-        games._spawn()
-        kinds = np.bincount(games.ob[:, 0, 4], minlength=3) / 4000
-        np.testing.assert_allclose(kinds, 1 / 3, atol=0.04)
-        birds = games.ob[games.ob[:, 0, 4] == 2, 0, 1]
-        self.assertEqual(set(birds.tolist()), set(Obstacle.BIRD_Y.values()))
-        self.assertGreaterEqual(games.gap.min(), MIN_GAP_STEPS_HARD * 50)
-        self.assertLess(games.gap.max(), (MIN_GAP_STEPS_HARD + GAP_SPREAD_STEPS) * 50)
-
-        games.reset(np.arange(4000), 0)
-        games._spawn()
-        self.assertEqual(set(games.ob[:, 0, 4].tolist()), {0, 1})  # no birds early on
-
-    def test_vec_env_only_punishes_crashing(self):
-        env = FastDinoVecEnv(64, seed=0, max_steps=50)
-        env.reset()
-        crashes = timeouts = 0
-        for _ in range(200):
-            _, rewards, dones, infos = env.step(np.zeros(64, int))
-            for reward, done, info in zip(rewards, dones, infos):
-                self.assertEqual("terminal_observation" in info, bool(done))
-                if done:
-                    self.assertEqual(reward, 0 if info["TimeLimit.truncated"] else -1)
-                    crashes += reward < 0
-                    timeouts += reward == 0
-                else:
-                    self.assertEqual(reward, 0)
-        self.assertGreater(crashes, 0)
-        self.assertGreater(timeouts, 0)
+class ChartTests(unittest.TestCase):
+    def test_writes_numbers_and_picture(self):
+        with tempfile.TemporaryDirectory() as folder:
+            log = TrainingLog(folder)
+            for samples in (1000, 2000):
+                log.add(samples, validation_mean=samples, validation_worst=50, accuracy=0.99, corrections=3)
+            log.save()
+            self.assertEqual(len((Path(folder) / "metrics.csv").read_text().splitlines()), 3)
+            self.assertGreater((Path(folder) / "training.png").stat().st_size, 10_000)
 
 
 class ModelTests(unittest.TestCase):
@@ -182,15 +99,6 @@ class ModelTests(unittest.TestCase):
         # Past 300 steps there are birds; plain PPO dies around 650.
         results = score(
             lambda obs, info: int(self.model.predict(obs, deterministic=True)[0]),
-            seeds=range(10_000, 10_003),
-            max_steps=3000,
-        )
-        self.assertEqual(results, [3000] * 3)
-
-    def test_rl_model_plays_well(self):
-        model = load_model(common.MODELS_DIR / "dino_rl.zip")
-        results = score(
-            lambda obs, info: int(model.predict(obs, deterministic=True)[0]),
             seeds=range(10_000, 10_003),
             max_steps=3000,
         )
@@ -209,12 +117,6 @@ class ModelTests(unittest.TestCase):
             observations, labels, rule_actions = collect((1, 300, driver))
             self.assertEqual({len(observations), len(labels), len(rule_actions)}, {300})
             self.assertLessEqual(set(labels), set(ACTIONS))
-
-    def test_schedule_is_saved_by_name_not_as_bytecode(self):
-        schedule = pickle.loads(pickle.dumps(LinearSchedule(0.1)))
-        self.assertAlmostEqual(schedule(1.0), 0.1)
-        self.assertAlmostEqual(schedule(0.5), 0.05)
-        self.assertEqual(LinearSchedule.__module__, "common")
 
 
 if __name__ == "__main__":
